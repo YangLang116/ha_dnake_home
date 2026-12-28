@@ -2,8 +2,8 @@
     "config": {
         "step": {
             "user": {
-                "title": "连接到 Dnake 设备",
-                "description": "请输入 Dnake 设备的连接信息",
+                "title": "连接到 Dnake 网关",
+                "description": "请输入 Dnake 网关的连接信息",
                 "data": {
                     "gateway_ip": "网关IP地址",
                     "auth_username": "网关用户名",
@@ -13,10 +13,21 @@
             }
         },
         "error": {
-            "cannot_connect": "连接失败，请检查配置"
+            "cannot_connect": "连接失败，请检查网关地址与账密"
         },
         "abort": {
-            "already_configured": "设备已经配置"
+            "already_configured": "该网关已经配置"
+        }
+    },
+    "options": {
+        "step": {
+            "init": {
+                "title": "Dnake 选项",
+                "description": "调整从网关轮询设备状态的间隔",
+                "data": {
+                    "scan_interval": "状态刷新间隔（秒）"
+                }
+            }
         }
     }
-} 
+}

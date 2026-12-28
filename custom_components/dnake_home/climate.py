@@ -1,257 +1,251 @@
-import asyncio
-import logging
+"""空调（ty=16665）与地暖（ty=2048）。"""
+from __future__ import annotations
+
+from typing import Any
 
 from homeassistant.components.climate import ClimateEntity
 from homeassistant.components.climate.const import (
+    FAN_HIGH,
     FAN_LOW,
     FAN_MIDDLE,
-    FAN_HIGH,
     ClimateEntityFeature,
     HVACMode,
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .core.assistant import assistant
-from .core.constant import DOMAIN, MANUFACTURER
+from .coordinator import DnakeCoordinator
+from .core.constant import DEV_TYPE_AIR_CONDITION, DEV_TYPE_AIR_HEATER
 from .core.utils import get_key_by_value
+from .entity import DnakeEntity
 
-_LOGGER = logging.getLogger(__name__)
+_TURN_ON_OFF = ClimateEntityFeature.TURN_ON | ClimateEntityFeature.TURN_OFF
 
-_min_air_condition_temperature = 16
-_max_air_condition_temperature = 32
-_air_condition_hvac_table = {
-    0: HVACMode.OFF,
+# 网关 mode: 1 制热 / 2 制冷 / 3 送风 / 4 除湿
+_MODE_TO_HVAC = {
     1: HVACMode.HEAT,
     2: HVACMode.COOL,
     3: HVACMode.FAN_ONLY,
     4: HVACMode.DRY,
 }
+_HVAC_TO_MODE = {hvac: mode for mode, hvac in _MODE_TO_HVAC.items()}
 
-_air_condition_swing_table = {
-    0: "关闭摆动",
-    1: "开启摆动",
-    2: "横向摆风",
-    3: "纵向摆风",
-}
+# 网关 swing: 0 关闭 / 1 开启 / 2 横向 / 3 纵向（沿用历史取值，避免破坏已有自动化）
+_SWING_TABLE = {0: "关闭摆动", 1: "开启摆动", 2: "横向摆风", 3: "纵向摆风"}
 
-_air_condition_fan_table = {0: FAN_LOW, 1: FAN_MIDDLE, 2: FAN_HIGH}
-
-
-def load_climates(device_list):
-    air_conditions = [
-        DnakeAirCondition(device) for device in device_list if device.get("ty") == 16665
-    ]
-    _LOGGER.info(f"find air_condition num: {len(air_conditions)}")
-    assistant.entries["climate"] = air_conditions
-
-
-def update_climates_state(states):
-    climates = assistant.entries["climate"]
-    for climate in climates:
-        state = next((state for state in states if climate.is_hint_state(state)), None)
-        if state:
-            climate.update_state(state)
+# 网关 speed: 0 低速 / 1 中速 / 2 高速
+_FAN_TABLE = {0: FAN_LOW, 1: FAN_MIDDLE, 2: FAN_HIGH}
 
 
 async def async_setup_entry(
-        hass: HomeAssistant,
-        entry: ConfigEntry,
-        async_add_entities: AddEntitiesCallback,
-):
-    climate_list = assistant.entries["climate"]
-    if climate_list:
-        async_add_entities(climate_list)
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    coordinator: DnakeCoordinator = entry.runtime_data
+    entities: list[ClimateEntity] = []
+    for device in coordinator.devices:
+        dev_type = device.get("ty")
+        if dev_type == DEV_TYPE_AIR_CONDITION:
+            entities.append(DnakeAirCondition(coordinator, device))
+        elif dev_type == DEV_TYPE_AIR_HEATER:
+            entities.append(DnakeAirHeater(coordinator, device))
+    async_add_entities(entities)
 
 
-class DnakeAirCondition(ClimateEntity):
+class DnakeAirCondition(DnakeEntity, ClimateEntity):
+    """Dnake 空调（ty=16665）。"""
 
-    def __init__(self, device):
-        self._name = device.get("na")
-        self._dev_no = device.get("nm")
-        self._dev_ch = device.get("ch")
-        self._dev_type = device.get("ty")
-        self._is_on = device.get("powerOn", 0) == 1
-        self._hvac_mode = _air_condition_hvac_table.get(
-            device.get("mode"), HVACMode.OFF
-        )
-        self._swing_mode = _air_condition_swing_table.get(
-            device.get("swing"), "关闭摆动"
-        )
-        self._fan_mode = _air_condition_fan_table.get(device.get("speed"), FAN_LOW)
-        self._current_temperature = device.get(
-            "tempIndoor", _min_air_condition_temperature
-        )
-        self._target_temperature = device.get(
-            "tempDesire", _min_air_condition_temperature
-        )
+    _entity_prefix = "air_condition"
+    _model = "空调控制"
 
-    def is_hint_state(self, state):
-        return state.get('devType') == self._dev_type and state.get("devNo") == self._dev_no and state.get(
-            "devCh") == self._dev_ch
-
-    @property
-    def unique_id(self):
-        return f"dnake_air_condition_{self._dev_no}_{self._dev_ch}"
-
-    @property
-    def device_info(self):
-        return DeviceInfo(
-            identifiers={(DOMAIN, f"air_condition_{self._dev_no}_{self._dev_ch}")},
-            name=self._name,
-            manufacturer=MANUFACTURER,
-            model="空调控制",
-            via_device=(DOMAIN, "gateway"),
-        )
+    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_target_temperature_step = 1
+    _attr_min_temp = 16
+    _attr_max_temp = 32
+    _attr_hvac_modes = [
+        HVACMode.OFF,
+        HVACMode.HEAT,
+        HVACMode.COOL,
+        HVACMode.FAN_ONLY,
+        HVACMode.DRY,
+    ]
+    _attr_fan_modes = list(_FAN_TABLE.values())
+    _attr_swing_modes = list(_SWING_TABLE.values())
+    _attr_supported_features = (
+        _TURN_ON_OFF
+        | ClimateEntityFeature.TARGET_TEMPERATURE
+        | ClimateEntityFeature.FAN_MODE
+        | ClimateEntityFeature.SWING_MODE
+    )
 
     @property
-    def supported_features(self):
-        return (
-                ClimateEntityFeature.TURN_ON
-                | ClimateEntityFeature.TURN_OFF
-                | ClimateEntityFeature.TARGET_TEMPERATURE
-                | ClimateEntityFeature.SWING_MODE
-                | ClimateEntityFeature.FAN_MODE
-        )
+    def _is_on(self) -> bool:
+        return self._state.get("powerOn", 0) == 1
 
     @property
-    def should_poll(self):
-        return False
+    def hvac_mode(self) -> HVACMode:
+        if not self._is_on:
+            return HVACMode.OFF
+        return _MODE_TO_HVAC.get(self._state.get("mode"), HVACMode.OFF)
 
     @property
-    def name(self):
-        return self._name
+    def current_temperature(self) -> float | None:
+        return self._state.get("tempIndoor")
 
     @property
-    def min_temp(self):
-        return _min_air_condition_temperature
+    def target_temperature(self) -> float | None:
+        return self._state.get("tempDesire")
 
     @property
-    def max_temp(self):
-        return _max_air_condition_temperature
+    def fan_mode(self) -> str:
+        return _FAN_TABLE.get(self._state.get("speed"), FAN_LOW)
 
     @property
-    def target_temperature_step(self):
-        return 1
+    def swing_mode(self) -> str:
+        return _SWING_TABLE.get(self._state.get("swing"), _SWING_TABLE[0])
 
-    @property
-    def temperature_unit(self):
-        return UnitOfTemperature.CELSIUS
-
-    @property
-    def current_temperature(self):
-        return self._current_temperature
-
-    @property
-    def target_temperature(self):
-        return self._target_temperature
-
-    @property
-    def hvac_mode(self):
-        return self._hvac_mode if self._is_on else HVACMode.OFF
-
-    @property
-    def hvac_modes(self):
-        return list(_air_condition_hvac_table.values())
-
-    @property
-    def swing_mode(self):
-        return self._swing_mode
-
-    @property
-    def swing_modes(self):
-        return list(_air_condition_swing_table.values())
-
-    @property
-    def fan_mode(self):
-        return self._fan_mode
-
-    @property
-    def fan_modes(self):
-        return list(_air_condition_fan_table.values())
-
-    async def _async_turn_to(self, is_open: bool):
-        is_success = await self.hass.async_add_executor_job(
-            assistant.set_air_condition_power,
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._async_call(
+            self.coordinator.client.set_air_condition_power,
             self._dev_no,
             self._dev_ch,
-            is_open,
+            True,
         )
-        if is_success:
-            self._is_on = is_open
-            self.async_write_ha_state()
 
-    async def async_turn_on(self, **kwargs):
-        await self._async_turn_to(True)
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._async_call(
+            self.coordinator.client.set_air_condition_power,
+            self._dev_no,
+            self._dev_ch,
+            False,
+        )
 
-    async def async_turn_off(self, **kwargs):
-        await self._async_turn_to(False)
-
-    async def async_set_hvac_mode(self, hvac_mode):
+    async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         if hvac_mode == HVACMode.OFF:
             await self.async_turn_off()
-        else:
-            switch_success = await self.hass.async_add_executor_job(
-                assistant.set_air_condition_hvac_mode,
+            return
+        mode = _HVAC_TO_MODE.get(hvac_mode)
+        if mode is None:
+            return
+        need_power_on = not self._is_on
+        if not await self._async_call(
+            self.coordinator.client.set_air_condition_hvac_mode,
+            self._dev_no,
+            self._dev_ch,
+            mode,
+            refresh=not need_power_on,
+        ):
+            return
+        if need_power_on:
+            await self._async_call(
+                self.coordinator.client.set_air_condition_power,
                 self._dev_no,
                 self._dev_ch,
-                get_key_by_value(_air_condition_hvac_table, hvac_mode, 0),
+                True,
             )
-            if switch_success:
-                self._hvac_mode = hvac_mode
-                self.async_write_ha_state()
-            if not self._is_on:
-                await asyncio.sleep(2)
-                await self.async_turn_on()
 
-    async def async_set_temperature(self, **kwargs):
-        temperature = kwargs.get("temperature")
-        is_success = await self.hass.async_add_executor_job(
-            assistant.set_air_condition_temperature,
+    async def async_set_temperature(self, **kwargs: Any) -> None:
+        temperature = int(kwargs["temperature"])
+        await self._async_call(
+            self.coordinator.client.set_air_condition_temperature,
             self._dev_no,
             self._dev_ch,
             temperature,
         )
-        if is_success:
-            self._target_temperature = temperature
-            self.async_write_ha_state()
 
-    async def async_set_swing_mode(self, swing_mode):
-        is_success = await self.hass.async_add_executor_job(
-            assistant.set_air_condition_swing_mode,
+    async def async_set_fan_mode(self, fan_mode: str) -> None:
+        speed = get_key_by_value(_FAN_TABLE, fan_mode, 0)
+        await self._async_call(
+            self.coordinator.client.set_air_condition_fan_mode,
             self._dev_no,
             self._dev_ch,
-            get_key_by_value(_air_condition_swing_table, swing_mode, 0),
+            speed,
         )
-        if is_success:
-            self._swing_mode = swing_mode
-            self.async_write_ha_state()
 
-    async def async_set_fan_mode(self, fan_mode):
-        is_success = await self.hass.async_add_executor_job(
-            assistant.set_air_condition_fan_mode,
+    async def async_set_swing_mode(self, swing_mode: str) -> None:
+        swing = get_key_by_value(_SWING_TABLE, swing_mode, 0)
+        await self._async_call(
+            self.coordinator.client.set_air_condition_swing_mode,
             self._dev_no,
             self._dev_ch,
-            get_key_by_value(_air_condition_fan_table, fan_mode, 0),
+            swing,
         )
-        if is_success:
-            self._fan_mode = fan_mode
-            self.async_write_ha_state()
 
-    def update_state(self, state):
-        self._is_on = state.get("powerOn", 0) == 1
-        self._hvac_mode = _air_condition_hvac_table.get(state.get("mode"), HVACMode.OFF)
-        self._swing_mode = _air_condition_swing_table.get(
-            state.get("swing"), "关闭摆动"
+
+class DnakeAirHeater(DnakeEntity, ClimateEntity):
+    """Dnake 地暖（ty=2048）。
+
+    网关状态字段：powerOn / tempIndoor / tempDesire / valve / errorCode /
+    panelLocked / highTempProtect / lowTempProtectEnable（无 mode 字段）。
+    """
+
+    _entity_prefix = "air_heater"
+    _model = "地暖控制"
+
+    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_target_temperature_step = 1
+    _attr_min_temp = 16
+    _attr_max_temp = 35
+    _attr_hvac_modes = [HVACMode.OFF, HVACMode.HEAT]
+    _attr_supported_features = _TURN_ON_OFF | ClimateEntityFeature.TARGET_TEMPERATURE
+
+    @property
+    def hvac_mode(self) -> HVACMode:
+        return HVACMode.HEAT if self._state.get("powerOn", 0) == 1 else HVACMode.OFF
+
+    @property
+    def current_temperature(self) -> float | None:
+        return self._state.get("tempIndoor")
+
+    @property
+    def target_temperature(self) -> float | None:
+        return self._state.get("tempDesire")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        state = self._state
+        return {
+            "valve": state.get("valve"),
+            "error_code": state.get("errorCode"),
+            "panel_locked": state.get("panelLocked"),
+            "high_temp_protect": state.get("highTempProtect"),
+            "low_temp_protect": state.get("lowTempProtectEnable"),
+        }
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._async_call(
+            self.coordinator.client.set_air_heater_power,
+            self._dev_no,
+            self._dev_ch,
+            True,
         )
-        self._fan_mode = _air_condition_fan_table.get(state.get("speed"), FAN_LOW)
-        self._current_temperature = state.get(
-            "tempIndoor", _min_air_condition_temperature
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._async_call(
+            self.coordinator.client.set_air_heater_power,
+            self._dev_no,
+            self._dev_ch,
+            False,
         )
-        self._target_temperature = state.get(
-            "tempDesire", _min_air_condition_temperature
+
+    async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
+        if hvac_mode not in (HVACMode.HEAT, HVACMode.OFF):
+            return
+        await self._async_call(
+            self.coordinator.client.set_air_heater_power,
+            self._dev_no,
+            self._dev_ch,
+            hvac_mode == HVACMode.HEAT,
         )
-        self.async_write_ha_state()
+
+    async def async_set_temperature(self, **kwargs: Any) -> None:
+        temperature = int(kwargs["temperature"])
+        await self._async_call(
+            self.coordinator.client.set_air_heater_temperature,
+            self._dev_no,
+            self._dev_ch,
+            temperature,
+        )

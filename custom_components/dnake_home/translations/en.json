@@ -2,12 +2,12 @@
     "config": {
         "step": {
             "user": {
-                "title": "Connect to Dnake Device",
-                "description": "Please enter your Dnake device connection details",
+                "title": "Connect to Dnake Gateway",
+                "description": "Please enter your Dnake gateway connection details",
                 "data": {
                     "gateway_ip": "Gateway IP Address",
-                    "auth_username": "Gateway Access Username",
-                    "auth_password": "Gateway Access Password",
+                    "auth_username": "Gateway Username",
+                    "auth_password": "Gateway Password",
                     "scan_interval": "Status Refresh Interval (seconds)"
                 }
             }
@@ -16,7 +16,18 @@
             "cannot_connect": "Failed to connect, please check your configuration"
         },
         "abort": {
-            "already_configured": "Device is already configured"
+            "already_configured": "Gateway is already configured"
+        }
+    },
+    "options": {
+        "step": {
+            "init": {
+                "title": "Dnake Home Options",
+                "description": "Adjust how often device states are polled from the gateway",
+                "data": {
+                    "scan_interval": "Status Refresh Interval (seconds)"
+                }
+            }
         }
     }
-} 
+}
